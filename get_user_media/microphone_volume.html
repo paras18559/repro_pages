@@ -1,0 +1,304 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Microphone Volume Meter</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: system-ui, -apple-system, sans-serif;
+      background: #1a1a2e;
+      color: #eee;
+      display: flex;
+      justify-content: center;
+      align-items: center;
+      min-height: 100vh;
+      padding: 2rem;
+    }
+    .container {
+      background: #16213e;
+      border-radius: 12px;
+      padding: 2rem;
+      max-width: 500px;
+      width: 100%;
+      box-shadow: 0 8px 32px rgba(0,0,0,0.3);
+    }
+    h1 {
+      font-size: 1.4rem;
+      margin-bottom: 1.5rem;
+      text-align: center;
+    }
+    .control-group {
+      margin-bottom: 1.5rem;
+    }
+    label {
+      display: block;
+      margin-bottom: 0.5rem;
+      font-size: 0.9rem;
+      color: #aaa;
+    }
+    select, button {
+      width: 100%;
+      padding: 0.7rem 1rem;
+      border-radius: 6px;
+      border: 1px solid #333;
+      background: #0f3460;
+      color: #eee;
+      font-size: 1rem;
+      cursor: pointer;
+    }
+    select:focus, button:focus {
+      outline: 2px solid #e94560;
+    }
+    button {
+      background: #e94560;
+      border: none;
+      font-weight: bold;
+      transition: background 0.2s;
+    }
+    button:hover { background: #c0392b; }
+    button:disabled { background: #555; cursor: not-allowed; }
+    .meter-container {
+      margin-top: 1.5rem;
+      text-align: center;
+    }
+    .db-display {
+      font-size: 3rem;
+      font-weight: bold;
+      font-variant-numeric: tabular-nums;
+      color: #e94560;
+      margin-bottom: 0.5rem;
+    }
+    .meter-bar-bg {
+      width: 100%;
+      height: 20px;
+      background: #0f3460;
+      border-radius: 10px;
+      overflow: hidden;
+      margin-top: 0.5rem;
+    }
+    .meter-bar {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, #2ecc71, #f1c40f, #e94560);
+      border-radius: 10px;
+      transition: width 0.05s linear;
+    }
+    .status {
+      margin-top: 1rem;
+      font-size: 0.85rem;
+      color: #888;
+      text-align: center;
+    }
+    .info {
+      margin-top: 1rem;
+      font-size: 0.8rem;
+      color: #666;
+      text-align: center;
+    }
+    .info a { color: #e94560; }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <h1>🎙️ Microphone Volume Meter (dB)</h1>
+
+    <div class="control-group">
+      <label for="echo-cancellation">echoCancellation constraint
+        (<a href="https://w3c.github.io/mediacapture-main/#def-constraint-echoCancellation"
+            target="_blank" style="color:#e94560">spec</a>,
+         <a href="https://w3c.github.io/mediacapture-main/#dom-echocancellationmodeenum"
+            target="_blank" style="color:#e94560">EchoCancellationModeEnum</a>)</label>
+      <select id="echo-cancellation">
+        <option value="unconstrained">Browser default (unconstrained)</option>
+        <optgroup label="ConstrainBoolean">
+          <option value="true">true</option>
+          <option value="false">false</option>
+          <option value="ideal-true">ideal: true</option>
+          <option value="ideal-false">ideal: false</option>
+          <option value="exact-true">exact: true</option>
+          <option value="exact-false">exact: false</option>
+        </optgroup>
+        <optgroup label="EchoCancellationModeEnum">
+          <option value="all">"all" — cancel all echo sources</option>
+          <option value="remote-only">"remote-only" — cancel remote echo only</option>
+          <option value="ideal-all">ideal: "all"</option>
+          <option value="ideal-remote-only">ideal: "remote-only"</option>
+          <option value="exact-all">exact: "all"</option>
+          <option value="exact-remote-only">exact: "remote-only"</option>
+        </optgroup>
+      </select>
+    </div>
+
+    <button id="start-btn">Start Recording</button>
+
+    <div class="meter-container" id="meter" hidden>
+      <div class="db-display" id="db-value">-∞ dB</div>
+      <div class="meter-bar-bg">
+        <div class="meter-bar" id="meter-bar"></div>
+      </div>
+    </div>
+
+    <div class="status" id="status">Click "Start Recording" to begin.</div>
+
+    <div class="info">
+      The <code>echoCancellation</code> constraint accepts a
+      <a href="https://w3c.github.io/mediacapture-main/#def-constraint-echoCancellation">ConstrainBoolean</a>
+      (<code>true</code>/<code>false</code>) or an
+      <a href="https://w3c.github.io/mediacapture-main/#dom-echocancellationmodeenum">EchoCancellationModeEnum</a>
+      value (<code>"all"</code>, <code>"remote-only"</code>).
+    </div>
+  </div>
+
+  <script>
+    const startBtn = document.getElementById('start-btn');
+    const ecSelect = document.getElementById('echo-cancellation');
+    const meterSection = document.getElementById('meter');
+    const dbDisplay = document.getElementById('db-value');
+    const meterBar = document.getElementById('meter-bar');
+    const status = document.getElementById('status');
+
+    let audioCtx = null;
+    let analyser = null;
+    let stream = null;
+    let animFrameId = null;
+
+    startBtn.addEventListener('click', toggleRecording);
+
+    async function toggleRecording() {
+      if (stream) {
+        stopRecording();
+        return;
+      }
+      await startRecording();
+    }
+
+    function buildConstraints() {
+      const value = ecSelect.value;
+      const audio = {};
+
+      switch (value) {
+        case 'true':
+          audio.echoCancellation = true;
+          break;
+        case 'false':
+          audio.echoCancellation = false;
+          break;
+        case 'ideal-true':
+          audio.echoCancellation = { ideal: true };
+          break;
+        case 'ideal-false':
+          audio.echoCancellation = { ideal: false };
+          break;
+        case 'exact-true':
+          audio.echoCancellation = { exact: true };
+          break;
+        case 'exact-false':
+          audio.echoCancellation = { exact: false };
+          break;
+        case 'all':
+        case 'remote-only':
+          audio.echoCancellation = value;
+          break;
+        case 'ideal-all':
+          audio.echoCancellation = { ideal: 'all' };
+          break;
+        case 'ideal-remote-only':
+          audio.echoCancellation = { ideal: 'remote-only' };
+          break;
+        case 'exact-all':
+          audio.echoCancellation = { exact: 'all' };
+          break;
+        case 'exact-remote-only':
+          audio.echoCancellation = { exact: 'remote-only' };
+          break;
+        default:
+          break;
+      }
+
+      return { audio: Object.keys(audio).length > 0 ? audio : true };
+    }
+
+    async function startRecording() {
+      try {
+        const constraints = buildConstraints();
+        status.textContent = `Requesting mic with: ${JSON.stringify(constraints)}`;
+
+        stream = await navigator.mediaDevices.getUserMedia(constraints);
+
+        // Show the applied echoCancellation setting
+        const track = stream.getAudioTracks()[0];
+        const settings = track.getSettings();
+        status.textContent = `Active — echoCancellation: ${settings.echoCancellation}`;
+
+        // Set up Web Audio analyser
+        audioCtx = new AudioContext();
+        const source = audioCtx.createMediaStreamSource(stream);
+        analyser = audioCtx.createAnalyser();
+        analyser.fftSize = 2048;
+        analyser.smoothingTimeConstant = 0.3;
+        source.connect(analyser);
+
+        meterSection.hidden = false;
+        startBtn.textContent = 'Stop Recording';
+        ecSelect.disabled = true;
+
+        updateMeter();
+      } catch (err) {
+        status.textContent = `Error: ${err.message}`;
+      }
+    }
+
+    function stopRecording() {
+      if (animFrameId) {
+        cancelAnimationFrame(animFrameId);
+        animFrameId = null;
+      }
+      if (stream) {
+        stream.getTracks().forEach(t => t.stop());
+        stream = null;
+      }
+      if (audioCtx) {
+        audioCtx.close();
+        audioCtx = null;
+      }
+      meterSection.hidden = true;
+      startBtn.textContent = 'Start Recording';
+      ecSelect.disabled = false;
+      status.textContent = 'Stopped.';
+    }
+
+    function updateMeter() {
+      const dataArray = new Float32Array(analyser.fftSize);
+      analyser.getFloatTimeDomainData(dataArray);
+
+      // Compute RMS
+      let sum = 0;
+      for (let i = 0; i < dataArray.length; i++) {
+        sum += dataArray[i] * dataArray[i];
+      }
+      const rms = Math.sqrt(sum / dataArray.length);
+
+      // Convert to dBFS (decibels relative to full scale)
+      const dbFS = rms > 0 ? 20 * Math.log10(rms) : -Infinity;
+
+      // Display
+      if (dbFS === -Infinity) {
+        dbDisplay.textContent = '-∞ dBFS';
+      } else {
+        dbDisplay.textContent = `${dbFS.toFixed(1)} dBFS`;
+      }
+
+      // Map dBFS to bar width (range: -60 dB to 0 dB)
+      const minDB = -60;
+      const maxDB = 0;
+      const clamped = Math.max(minDB, Math.min(maxDB, dbFS));
+      const pct = ((clamped - minDB) / (maxDB - minDB)) * 100;
+      meterBar.style.width = `${pct}%`;
+
+      animFrameId = requestAnimationFrame(updateMeter);
+    }
+  </script>
+</body>
+</html>
